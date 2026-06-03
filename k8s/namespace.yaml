@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: autocash
+  labels:
+    app.kubernetes.io/name: autocash
+    app.kubernetes.io/part-of: autocash-os

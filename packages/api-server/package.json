@@ -1,0 +1,31 @@
+{
+  "name": "@autocash/api-server",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@autocash/ai": "*",
+    "@autocash/config": "*",
+    "@autocash/core": "*",
+    "@autocash/crm": "*",
+    "@autocash/database": "*",
+    "@autocash/demand-hunter": "*",
+    "@autocash/growth-engine": "*",
+    "@autocash/offer-generator": "*",
+    "@autocash/production-engine": "*",
+    "@autocash/queue": "*",
+    "fastify": "^4.26.0",
+    "zod": "^3.22.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.0"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@autocash/notifications",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch"
+  },
+  "dependencies": {
+    "@autocash/config": "*",
+    "@autocash/database": "*",
+    "@autocash/queue": "*",
+    "@autocash/websockets": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.3.0"
+  }
+}

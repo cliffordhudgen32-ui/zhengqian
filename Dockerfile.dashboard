@@ -1,0 +1,46 @@
+# Multi-stage build for Dashboard
+# Stage 1: Build
+FROM node:18-alpine AS builder
+
+WORKDIR /app
+
+# Install dependencies
+COPY apps/dashboard/package.json ./
+RUN npm install
+
+# Copy source code
+COPY apps/dashboard/ ./
+
+# Build
+RUN npm run build
+
+# Stage 2: Production
+FROM node:18-alpine AS production
+
+WORKDIR /app
+
+# Install dumb-init
+RUN apk add --no-cache dumb-init
+
+# Create non-root user
+RUN addgroup -g 1001 -S dashboard && \
+    adduser -S dashboard -u 1001
+
+# Copy built artifacts
+COPY --from=builder --chown=dashboard:dashboard /app/.next/standalone ./
+COPY --from=builder --chown=dashboard:dashboard /app/.next/static ./.next/static
+COPY --from=builder --chown=dashboard:dashboard /app/public ./public
+
+# Switch to non-root user
+USER dashboard
+
+# Expose port
+EXPOSE 3000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD node -e "require('http').get('http://localhost:3000', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
+
+# Start application
+ENTRYPOINT ["dumb-init", "--"]
+CMD ["node", "server.js"]

@@ -1,0 +1,17 @@
+apiVersion: v2
+name: autocash
+description: AutoCash OS - AI-Powered Business Automation Platform
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+maintainers:
+  - name: AutoCash Team
+    email: support@autocash.com
+keywords:
+  - ai
+  - automation
+  - saas
+  - business
+home: https://autocash.com
+sources:
+  - https://github.com/autocash/autocash-os

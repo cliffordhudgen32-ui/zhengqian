@@ -1,0 +1,107 @@
+version: '3.8'
+
+services:
+  # API Server
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: autocash-api
+    ports:
+      - '3000:3000'
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://autocash:autocash@postgres:5432/autocash
+      - REDIS_URL=redis://redis:6379
+      - JWT_SECRET=${JWT_SECRET:-your-secret-key-change-in-production}
+      - API_URL=http://localhost:3000
+      - FRONTEND_URL=http://localhost:3001
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - autocash
+
+  # Dashboard
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    container_name: autocash-dashboard
+    ports:
+      - '3001:3000'
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:3000
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - autocash
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: autocash-postgres
+    ports:
+      - '5432:5432'
+    environment:
+      - POSTGRES_DB=autocash
+      - POSTGRES_USER=autocash
+      - POSTGRES_PASSWORD=autocash
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U autocash']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - autocash
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: autocash-redis
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - autocash
+
+  # Bull Board (Queue Monitor)
+  bull-board:
+    image: node:18-alpine
+    container_name: autocash-bull-board
+    ports:
+      - '3002:3000'
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - PORT=3000
+    command: >
+      sh -c "npm install -g @bull-board/cli && bull-board --driver redis://redis:6379"
+    depends_on:
+      - redis
+    restart: unless-stopped
+    networks:
+      - autocash
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  autocash:
+    driver: bridge

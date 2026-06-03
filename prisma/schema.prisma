@@ -1,0 +1,1039 @@
+// AutoCash OS - Database Schema
+// Enterprise-grade multi-tenant SaaS database design
+
+generator client {
+  provider        = "prisma-client-js"
+  binaryTargets   = ["native", "rhel-openssl-1.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// CORE MODELS
+// ============================================================================
+
+/// Tenant/Organization - Multi-tenant support
+model Tenant {
+  id            String   @id @default(cuid())
+  name          String
+  slug          String   @unique
+  plan          Plan     @default(FREE)
+  status        TenantStatus @default(ACTIVE)
+  settings      Json     @default("{}")
+  metadata      Json     @default("{}")
+
+  // Billing
+  stripeCustomerId   String?
+  stripeSubscriptionId String?
+  creditsUsed        Int      @default(0)
+  creditsLimit       Int      @default(1000)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  users         User[]
+  projects      Project[]
+  demands       Demand[]
+  offers        Offer[]
+  products      Product[]
+  clients       Client[]
+  invoices      Invoice[]
+  apiKeys       ApiKey[]
+  webhooks      Webhook[]
+  auditLogs     AuditLog[]
+
+  @@index([slug])
+  @@index([status])
+}
+
+model User {
+  id            String   @id @default(cuid())
+  tenantId      String
+  email         String   @unique
+  name          String?
+  avatar        String?
+  role          UserRole @default(MEMBER)
+  status        UserStatus @default(ACTIVE)
+
+  // Auth
+  passwordHash  String?
+  authProvider  AuthProvider?
+  authProviderId String?
+
+  // Preferences
+  preferences   Json     @default("{}")
+  metadata      Json     @default("{}")
+
+  lastLoginAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projects      Project[]
+  activities    Activity[]
+  apiKeys       ApiKey[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([email])
+}
+
+// ============================================================================
+// DEMAND HUNTING MODULE
+// ============================================================================
+
+/// Discovered demand/opportunity from external sources
+model Demand {
+  id            String   @id @default(cuid())
+  tenantId      String
+  source        DemandSource
+  sourceUrl     String?
+  sourceId      String?
+
+  // Content
+  title         String
+  description   String
+  rawContent    String?
+
+  // Analysis
+  category      String?
+  tags          String[]
+  sentiment     Float?
+  urgency       DemandUrgency @default(MEDIUM)
+  valueScore    Float      @default(0)
+  competitionScore Float  @default(0)
+  fitScore      Float      @default(0)
+
+  // Business Intelligence
+  estimatedBudgetMin Float?
+  estimatedBudgetMax Float?
+  currency      String     @default("USD")
+  location      String?
+  companySize   String?
+  industry      String?
+
+  // Status
+  status        DemandStatus @default(DISCOVERED)
+  assignedTo    String?
+
+  // AI Analysis
+  aiAnalysis    Json?
+  aiSummary     String?
+  opportunities Json?
+
+  metadata      Json     @default("{}")
+  discoveredAt  DateTime @default(now())
+  analyzedAt    DateTime?
+  contactedAt   DateTime?
+  closedAt      DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  offers        Offer[]
+  activities    Activity[]
+
+  @@unique([tenantId, source, sourceId])
+  @@index([tenantId, status])
+  @@index([tenantId, valueScore(sort: Desc)])
+  @@index([discoveredAt])
+}
+
+// ============================================================================
+// OFFER GENERATION MODULE
+// ============================================================================
+
+/// Generated offer/proposal for a demand
+model Offer {
+  id            String   @id @default(cuid())
+  tenantId      String
+  demandId      String?
+
+  // Offer Content
+  title         String
+  description   String
+  deliverables  Json     // Array of deliverables
+  timeline      String
+  pricing       Json     // Pricing breakdown
+
+  // Pricing
+  basePrice     Decimal  @db.Decimal(10, 2)
+  discount      Decimal  @default(0) @db.Decimal(10, 2)
+  finalPrice    Decimal  @db.Decimal(10, 2)
+  currency      String   @default("USD")
+  pricingModel  PricingModel @default(FIXED)
+
+  // Status
+  status        OfferStatus @default(DRAFT)
+  version       Int      @default(1)
+
+  // AI Generation
+  aiPrompt      String?
+  aiModel       String?
+  aiConfidence  Float?
+
+  // Content variants for A/B testing
+  variant       String   @default("A")
+  parentOfferId String?
+
+  sentAt        DateTime?
+  viewedAt      DateTime?
+  acceptedAt    DateTime?
+  rejectedAt    DateTime?
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  demand        Demand?  @relation(fields: [demandId], references: [id], onDelete: SetNull)
+  invoice       Invoice?
+  activities    Activity[]
+
+  @@index([tenantId, status])
+  @@index([tenantId, createdAt(sort: Desc)])
+}
+
+// ============================================================================
+// PRODUCTION ENGINE
+// ============================================================================
+
+/// Project - Tracks a production job
+model Project {
+  id            String   @id @default(cuid())
+  tenantId      String
+  clientId      String?
+  offerId       String?
+
+  name          String
+  description   String?
+  type          ProjectType
+  status        ProjectStatus @default(PLANNING)
+  priority      Priority @default(MEDIUM)
+
+  // Progress
+  progress      Int      @default(0)
+  totalTasks    Int      @default(0)
+  completedTasks Int     @default(0)
+
+  // Timeline
+  startDate     DateTime?
+  dueDate       DateTime?
+  completedAt   DateTime?
+
+  // Configuration
+  config        Json     @default("{}")
+  settings      Json     @default("{}")
+  metadata      Json     @default("{}")
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  client        Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  tasks         Task[]
+  artifacts     Artifact[]
+  activities    Activity[]
+
+  @@index([tenantId, status])
+  @@index([tenantId, createdAt(sort: Desc)])
+}
+
+/// Task - Individual work item within a project
+model Task {
+  id            String   @id @default(cuid())
+  projectId     String
+  parentId      String?
+
+  title         String
+  description   String?
+  type          TaskType
+  status        TaskStatus @default(PENDING)
+  priority      Priority @default(MEDIUM)
+
+  // Assignment
+  assignedTo    String?
+  assignedAgent String?
+
+  // Progress
+  progress      Int      @default(0)
+
+  // Timeline
+  startDate     DateTime?
+  dueDate       DateTime?
+  completedAt   DateTime?
+
+  // AI Execution
+  agentConfig   Json?
+  agentResult   Json?
+
+  dependencies  String[]
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  parent        Task?    @relation("TaskHierarchy", fields: [parentId], references: [id])
+  children      Task[]   @relation("TaskHierarchy")
+
+  @@index([projectId, status])
+  @@index([assignedTo])
+  @@index([assignedAgent])
+}
+
+/// Artifact - Generated outputs from production
+model Artifact {
+  id            String   @id @default(cuid())
+  projectId     String
+  taskId        String?
+
+  name          String
+  type          ArtifactType
+  mimeType      String?
+  size          BigInt?
+  url           String?
+  storageKey    String?
+
+  version       Int      @default(1)
+  status        ArtifactStatus @default(DRAFT)
+
+  // AI Generation info
+  aiModel       String?
+  aiPrompt      String?
+  aiConfidence  Float?
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, type])
+}
+
+// ============================================================================
+// CLIENT MANAGEMENT (CRM)
+// ============================================================================
+
+model Client {
+  id            String   @id @default(cuid())
+  tenantId      String
+
+  // Contact Info
+  name          String
+  email         String?
+  phone         String?
+  company       String?
+  title         String?
+
+  // Social
+  website       String?
+  linkedin      String?
+  twitter       String?
+  discord       String?
+
+  // Business
+  industry      String?
+  companySize   String?
+  budget        Json?
+
+  // CRM
+  status        ClientStatus @default(LEAD)
+  source        String?
+  score         Int      @default(0)
+  tags          String[]
+  notes         String?
+
+  // AI Analysis
+  aiProfile     Json?
+  aiInsights    Json?
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  projects      Project[]
+  invoices      Invoice[]
+  conversations Conversation[]
+  activities    Activity[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId, status])
+  @@index([tenantId, score(sort: Desc)])
+}
+
+/// Conversation thread with a client
+model Conversation {
+  id            String   @id @default(cuid())
+  clientId      String
+  channel       Channel
+
+  subject       String?
+  status        ConversationStatus @default(OPEN)
+  assignedTo    String?
+
+  // AI
+  aiEnabled     Boolean  @default(true)
+  aiSuggestions Json?
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  messages      Message[]
+
+  @@index([clientId, status])
+}
+
+model Message {
+  id            String   @id @default(cuid())
+  conversationId String
+  senderType    SenderType
+  senderId      String?
+
+  content       String
+  contentType   ContentType @default(TEXT)
+
+  // AI
+  aiGenerated   Boolean  @default(false)
+  aiModel       String?
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+
+  // Relations
+  conversation  Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+// ============================================================================
+// FINANCIALS
+// ============================================================================
+
+model Invoice {
+  id            String   @id @default(cuid())
+  tenantId      String
+  clientId      String
+  offerId       String?
+
+  invoiceNumber String   @unique
+  status        InvoiceStatus @default(DRAFT)
+
+  // Amounts
+  subtotal      Decimal  @db.Decimal(10, 2)
+  tax           Decimal  @default(0) @db.Decimal(10, 2)
+  discount      Decimal  @default(0) @db.Decimal(10, 2)
+  total         Decimal  @db.Decimal(10, 2)
+  currency      String   @default("USD")
+
+  // Payment
+  paymentMethod String?
+  paymentLink   String?
+  paidAt        DateTime?
+  dueDate       DateTime?
+
+  // Stripe
+  stripeInvoiceId String?
+  stripePaymentIntentId String?
+
+  // Items
+  items         Json     // Array of line items
+
+  notes         String?
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  offer         Offer?   @relation(fields: [offerId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status])
+  @@index([tenantId, createdAt(sort: Desc)])
+}
+
+// ============================================================================
+// PRODUCTS & SUBSCRIPTIONS
+// ============================================================================
+
+model Product {
+  id            String   @id @default(cuid())
+  tenantId      String
+
+  name          String
+  description   String
+  type          ProductType
+
+  // Pricing
+  basePrice     Decimal  @db.Decimal(10, 2)
+  currency      String   @default("USD")
+  pricingModel  PricingModel @default(FIXED)
+  interval      SubscriptionInterval?
+
+  // Status
+  status        ProductStatus @default(ACTIVE)
+  isPublic      Boolean  @default(true)
+
+  // Features
+  features      Json     @default("[]")
+  limits        Json     @default("{}")
+
+  // Stripe
+  stripeProductId String?
+  stripePriceId String?
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  subscriptions Subscription[]
+
+  @@index([tenantId, status])
+}
+
+model Subscription {
+  id            String   @id @default(cuid())
+  tenantId      String
+  clientId      String
+  productId     String
+
+  status        SubscriptionStatus @default(ACTIVE)
+
+  // Pricing
+  price         Decimal  @db.Decimal(10, 2)
+  currency      String   @default("USD")
+  interval      SubscriptionInterval
+
+  // Billing
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  cancelAt       DateTime?
+  canceledAt     DateTime?
+
+  // Stripe
+  stripeSubscriptionId String?
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  product       Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status])
+  @@index([clientId])
+}
+
+// ============================================================================
+// GROWTH ENGINE
+// ============================================================================
+
+/// SEO-optimized content page
+model ContentPage {
+  id            String   @id @default(cuid())
+  tenantId      String
+
+  title         String
+  slug          String
+  content       String
+  excerpt       String?
+
+  type          ContentType2
+  status        ContentStatus @default(DRAFT)
+
+  // SEO
+  metaTitle     String?
+  metaDescription String?
+  keywords      String[]
+  canonicalUrl  String?
+
+  // Analytics
+  views         Int      @default(0)
+  conversions   Int      @default(0)
+
+  publishedAt   DateTime?
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([tenantId, slug])
+  @@index([tenantId, status])
+}
+
+/// Social media post
+model SocialPost {
+  id            String   @id @default(cuid())
+  tenantId      String
+
+  platform      SocialPlatform
+  content       String
+  mediaUrls     String[]
+
+  status        PostStatus @default(DRAFT)
+  scheduledAt   DateTime?
+  publishedAt   DateTime?
+
+  // Engagement
+  impressions   Int      @default(0)
+  engagement    Float    @default(0)
+  clicks        Int      @default(0)
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId, platform, status])
+  @@index([tenantId, scheduledAt])
+}
+
+// ============================================================================
+// AUTOMATION & AGENTS
+// ============================================================================
+
+/// Automation workflow definition
+model Workflow {
+  id            String   @id @default(cuid())
+  tenantId      String
+
+  name          String
+  description   String?
+  trigger       Json     // Trigger configuration
+  steps         Json     // Array of workflow steps
+  status        WorkflowStatus @default(INACTIVE)
+
+  // Stats
+  runCount      Int      @default(0)
+  lastRunAt     DateTime?
+  lastRunStatus String?
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId, status])
+}
+
+/// Agent execution log
+model AgentRun {
+  id            String   @id @default(cuid())
+  tenantId      String
+  workflowId    String?
+
+  agentType     AgentType
+  status        AgentRunStatus @default(PENDING)
+
+  // Input/Output
+  input         Json
+  output        Json?
+  error         String?
+
+  // Metrics
+  tokensUsed    Int      @default(0)
+  costUsd       Decimal  @default(0) @db.Decimal(10, 4)
+  durationMs    Int?
+
+  // Retry
+  attempt       Int      @default(1)
+  maxAttempts   Int      @default(3)
+
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId, agentType, status])
+  @@index([tenantId, createdAt(sort: Desc)])
+}
+
+// ============================================================================
+// SYSTEM MODELS
+// ============================================================================
+
+model ApiKey {
+  id            String   @id @default(cuid())
+  tenantId      String
+  userId        String?
+
+  name          String
+  keyHash       String   @unique
+  keyPrefix     String
+
+  permissions   Json     @default("[]")
+  rateLimit     Int      @default(1000)
+
+  lastUsedAt    DateTime?
+  expiresAt     DateTime?
+  revokedAt     DateTime?
+
+  createdAt     DateTime @default(now())
+
+  // Relations
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user          User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([keyHash])
+}
+
+model Webhook {
+  id            String   @id @default(cuid())
+  tenantId      String
+
+  url           String
+  events        String[]
+  secret        String
+
+  status        WebhookStatus @default(ACTIVE)
+
+  // Stats
+  lastTriggeredAt DateTime?
+  lastStatus    Int?
+  failureCount  Int      @default(0)
+
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId, status])
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  tenantId      String
+  userId        String?
+
+  action        String
+  resource      String
+  resourceId    String?
+
+  changes       Json?
+  ipAddress     String?
+  userAgent     String?
+
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([tenantId, resource, resourceId])
+}
+
+model Activity {
+  id            String   @id @default(cuid())
+  tenantId      String
+  userId        String?
+
+  action        String
+  entityType    String
+  entityId      String?
+
+  description   String?
+  metadata      Json     @default("{}")
+
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId, entityType, entityId])
+  @@index([tenantId, createdAt(sort: Desc)])
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum Plan {
+  FREE
+  STARTER
+  PRO
+  ENTERPRISE
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum AuthProvider {
+  EMAIL
+  GOOGLE
+  GITHUB
+  DISCORD
+}
+
+enum DemandSource {
+  REDDIT
+  TWITTER
+  FACEBOOK
+  DISCORD
+  TELEGRAM
+  UPWORK
+  FIVERR
+  INDIEHACKERS
+  PRODUCTHUNT
+  GITHUB
+  LINKEDIN
+  CUSTOM
+}
+
+enum DemandUrgency {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum DemandStatus {
+  DISCOVERED
+  ANALYZING
+  QUALIFIED
+  CONTACTED
+  NEGOTIATING
+  CONVERTED
+  LOST
+  ARCHIVED
+}
+
+enum PricingModel {
+  FIXED
+  HOURLY
+  SUBSCRIPTION
+  USAGE_BASED
+  TIERED
+}
+
+enum OfferStatus {
+  DRAFT
+  GENERATED
+  REVIEWED
+  SENT
+  VIEWED
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum ProjectType {
+  WEBSITE
+  WEB_APP
+  MOBILE_APP
+  AI_AGENT
+  CHROME_EXTENSION
+  DISCORD_BOT
+  API
+  AUTOMATION
+  CONTENT
+  DESIGN
+  OTHER
+}
+
+enum ProjectStatus {
+  PLANNING
+  IN_PROGRESS
+  REVIEW
+  COMPLETED
+  ON_HOLD
+  CANCELLED
+}
+
+enum TaskType {
+  DESIGN
+  DEVELOPMENT
+  CONTENT
+  TESTING
+  DEPLOYMENT
+  OTHER
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  REVIEW
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum ArtifactType {
+  CODE
+  DOCUMENT
+  IMAGE
+  VIDEO
+  AUDIO
+  DESIGN
+  OTHER
+}
+
+enum ArtifactStatus {
+  DRAFT
+  FINAL
+  ARCHIVED
+}
+
+enum ClientStatus {
+  LEAD
+  PROSPECT
+  ACTIVE
+  INACTIVE
+  CHURNED
+}
+
+enum Channel {
+  EMAIL
+  DISCORD
+  TELEGRAM
+  WHATSAPP
+  WEBCHAT
+  PHONE
+  OTHER
+}
+
+enum ConversationStatus {
+  OPEN
+  PENDING
+  RESOLVED
+  CLOSED
+}
+
+enum SenderType {
+  USER
+  CLIENT
+  AI
+  SYSTEM
+}
+
+enum ContentType {
+  TEXT
+  IMAGE
+  FILE
+  SYSTEM
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  VIEWED
+  PAID
+  OVERDUE
+  CANCELLED
+  REFUNDED
+}
+
+enum ProductType {
+  SERVICE
+  SUBSCRIPTION
+  ONE_TIME
+  USAGE_BASED
+}
+
+enum SubscriptionInterval {
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  TRIALING
+  INCOMPLETE
+}
+
+enum ContentType2 {
+  LANDING_PAGE
+  BLOG_POST
+  CASE_STUDY
+  DOCUMENTATION
+  FAQ
+  TEMPLATE
+}
+
+enum ContentStatus {
+  DRAFT
+  REVIEW
+  PUBLISHED
+  ARCHIVED
+}
+
+enum SocialPlatform {
+  TWITTER
+  LINKEDIN
+  FACEBOOK
+  INSTAGRAM
+  TIKTOK
+  YOUTUBE
+  REDDIT
+}
+
+enum PostStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+  FAILED
+}
+
+enum WorkflowStatus {
+  ACTIVE
+  INACTIVE
+  ERROR
+}
+
+enum AgentType {
+  DEMAND_HUNTER
+  OFFER_GENERATOR
+  CONTENT_WRITER
+  CLIENT_HANDLER
+  DELIVERY_AGENT
+  GROWTH_AGENT
+  SUPPORT_AGENT
+}
+
+enum AgentRunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  TIMEOUT
+  CANCELLED
+}
+
+enum WebhookStatus {
+  ACTIVE
+  INACTIVE
+  ERROR
+}
