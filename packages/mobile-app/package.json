@@ -15,7 +15,7 @@
     "@autocash/config": "*",
     "expo": "^50.0.0",
     "react": "^18.2.0",
-    "react-native": "^0.73.0",
+    "react-native": "^0.85.3",
     "react-navigation": "^6.0.0",
     "@react-navigation/native": "^6.0.0",
     "@react-navigation/stack": "^6.0.0",
